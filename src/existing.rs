@@ -163,7 +163,7 @@ fn dpkg_owner(path: &Path) -> Option<String> {
 }
 
 /// Installed version of a Debian package, if it is installed.
-fn dpkg_version(package: &str) -> Option<String> {
+pub fn dpkg_version(package: &str) -> Option<String> {
     let out = Command::new("dpkg-query").args(["-W", "-f=${db:Status-Abbrev}|${Version}", package]).output().ok()?;
     let text = String::from_utf8_lossy(&out.stdout);
     let (status, version) = text.split_once('|')?;

@@ -12,6 +12,7 @@ use eframe::egui::{
     ViewportCommand, WidgetInfo,
 };
 
+use crate::apps;
 use crate::config::{self, Setting};
 use crate::corners;
 use crate::existing::Origin;
@@ -84,6 +85,18 @@ enum Screen {
     Installing(Job),
     Done(Done),
     Settings,
+    Apps(AppsView),
+}
+
+/// The installed-apps screen.
+struct AppsView {
+    list: Vec<apps::App>,
+    /// Row waiting for "Move to Trash" / "Remove" to be confirmed.
+    confirm: Option<String>,
+    /// Row being removed, and where the result arrives.
+    busy: Option<(String, Receiver<Result<(), String>>)>,
+    /// Last outcome: (message, is_error).
+    note: Option<(String, bool)>,
 }
 
 struct Done {
@@ -105,6 +118,10 @@ enum Action {
     Close,
     Minimize,
     OpenSettings,
+    OpenApps,
+    AskUninstall(String),
+    CancelUninstall,
+    Uninstall(String),
     Set(Setting),
     Autostart(bool),
     PickInstallDir,
@@ -135,7 +152,7 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, initial: Option<PathBuf>, listener: Option<UnixListener>, hidden: bool) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, initial: Option<PathBuf>, show_apps: bool, listener: Option<UnixListener>, hidden: bool) -> Self {
         let ctx = &cc.egui_ctx;
         egui_extras::install_image_loaders(ctx);
         let (tx, msgs) = channel();
@@ -168,6 +185,8 @@ impl App {
         };
         if let Some(p) = initial {
             app.open(p, ctx);
+        } else if show_apps {
+            app.apply(Action::OpenApps, ctx);
         }
         app
     }
@@ -294,6 +313,10 @@ impl App {
                     self.show(ctx);
                     self.apply(Action::OpenSettings, ctx);
                 }
+                Msg::Apps => {
+                    self.show(ctx);
+                    self.apply(Action::OpenApps, ctx);
+                }
                 Msg::Quit => {
                     self.quitting = true;
                     ctx.send_viewport_cmd(ViewportCommand::Close);
@@ -318,6 +341,18 @@ impl App {
                 if let Some(d) = dir {
                     self.apply(Action::Set(Setting::InstallDir(d)), ctx);
                 }
+            }
+        }
+        if let Screen::Apps(view) = &mut self.screen {
+            let finished = view.busy.as_ref().and_then(|(key, rx)| rx.try_recv().ok().map(|r| (key.clone(), r)));
+            if let Some((key, result)) = finished {
+                view.busy = None;
+                let name = view.list.iter().find(|a| a.key() == key).map(|a| a.name.clone()).unwrap_or_default();
+                view.note = Some(match result {
+                    Ok(()) => (format!("{name} was removed."), false),
+                    Err(e) => (e, true),
+                });
+                view.list = apps::list();
             }
         }
         if let Screen::Loading(rx, _) = &self.screen {
@@ -363,6 +398,7 @@ impl App {
             Screen::Installing(_) => vec2(760.0, 362.0),
             Screen::Done(_) => vec2(560.0, 380.0),
             Screen::Settings => vec2(760.0, 470.0 + if self.cfg_problems.is_empty() { 0.0 } else { 28.0 }),
+            Screen::Apps(v) => vec2(760.0, 56.0 + 62.0 * v.list.len().clamp(3, 6) as f32 + 78.0),
         }
     }
 
@@ -374,6 +410,7 @@ impl App {
             Screen::Installing(_) => 3,
             Screen::Done(_) => 4,
             Screen::Settings => 5,
+            Screen::Apps(_) => 6,
         }
     }
 
@@ -384,6 +421,7 @@ impl App {
             Screen::Installing(j) => format!("{} {}", if j.updated { "Updating" } else { "Installing" }, j.name),
             Screen::Done(_) => String::new(),
             Screen::Settings => "Settings".into(),
+            Screen::Apps(_) => "Installed apps".into(),
         }
     }
 
@@ -433,6 +471,37 @@ impl App {
             }
             Action::Close => ctx.send_viewport_cmd(ViewportCommand::Close),
             Action::Minimize => ctx.send_viewport_cmd(ViewportCommand::Minimized(true)),
+            Action::OpenApps => {
+                if !matches!(self.screen, Screen::Installing(_) | Screen::Loading(..)) {
+                    self.leave_done();
+                    self.screen = Screen::Apps(AppsView { list: apps::list(), confirm: None, busy: None, note: None });
+                }
+            }
+            Action::AskUninstall(key) => {
+                if let Screen::Apps(v) = &mut self.screen {
+                    v.confirm = Some(key);
+                    v.note = None;
+                }
+            }
+            Action::CancelUninstall => {
+                if let Screen::Apps(v) = &mut self.screen {
+                    v.confirm = None;
+                }
+            }
+            Action::Uninstall(key) => {
+                if let Screen::Apps(v) = &mut self.screen {
+                    if let (None, Some(app)) = (&v.busy, v.list.iter().find(|a| a.key() == key).cloned()) {
+                        let (tx, rx) = channel();
+                        let ctx = ctx.clone();
+                        std::thread::spawn(move || {
+                            let _ = tx.send(apps::uninstall(&app));
+                            ctx.request_repaint();
+                        });
+                        v.confirm = None;
+                        v.busy = Some((key, rx));
+                    }
+                }
+            }
             Action::OpenSettings => {
                 if !matches!(self.screen, Screen::Installing(_) | Screen::Loading(..)) {
                     self.leave_done();
@@ -521,6 +590,7 @@ impl eframe::App for App {
             Screen::Installing(job) => installing(ui, content, job, &mut actions),
             Screen::Done(d) => done(ui, content, d, age, &mut actions),
             Screen::Settings => self.settings(ui, content, &mut actions),
+            Screen::Apps(v) => apps_screen(ui, content, v, &mut actions),
         }
         for a in actions {
             self.apply(a, &ctx);
@@ -588,6 +658,22 @@ fn window_chrome(ui: &mut Ui, win: Rect, title: &str, buttons_right: bool, gear:
         gear_icon(&p, c, if r.hovered() { col::text() } else { col::text3() });
         if r.clicked() {
             actions.push(Action::OpenSettings);
+        }
+
+        let c = c + vec2(if buttons_right { 30.0 } else { -30.0 }, 0.0);
+        let r = ui.interact(Rect::from_center_size(c, Vec2::splat(26.0)), Id::unique("apps-button"), Sense::click());
+        r.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Installed apps"));
+        if r.hovered() {
+            p.rect_filled(r.rect, 6, Color32::from_white_alpha(8));
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        focus_ring(&p, &r, r.rect, 6);
+        let color = if r.hovered() { col::text() } else { col::text3() };
+        for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+            p.rect_stroke(Rect::from_center_size(c + vec2(dx * 4.0, dy * 4.0), Vec2::splat(6.0)), 1.0, Stroke::new(1.3, color), StrokeKind::Inside);
+        }
+        if r.clicked() {
+            actions.push(Action::OpenApps);
         }
     }
 }
@@ -1118,6 +1204,90 @@ impl App {
     }
 }
 
+// ---------------------------------------------------------------- installed apps
+
+fn apps_screen(ui: &mut Ui, win: Rect, v: &AppsView, actions: &mut Vec<Action>) {
+    let p = ui.painter().clone();
+    let o = win.min;
+    let (left, right) = (o.x + 32.0, o.x + 728.0);
+    let list_rect = Rect::from_min_max(Pos2::new(o.x, o.y + TITLE_H + 6.0), Pos2::new(win.right(), win.bottom() - 70.0));
+
+    if v.list.is_empty() {
+        let c = list_rect.center();
+        cube(&p, c - vec2(0.0, 38.0), 18.0, col::text3(), 2.0);
+        txt(&p, c + vec2(0.0, 6.0), Align2::CENTER_CENTER, "Nothing installed with Unbox yet", semibold(16.0), col::text(), col::bg());
+        txt(&p, c + vec2(0.0, 30.0), Align2::CENTER_CENTER, "Apps you install show up here, ready to remove.", regular(13.5), col::text2(), col::bg());
+    } else {
+        let row_h = 62.0;
+        ui.scope_builder(egui::UiBuilder::new().max_rect(list_rect), |ui| {
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                let (area, _) = ui.allocate_exact_size(vec2(list_rect.width(), row_h * v.list.len() as f32), Sense::hover());
+                let p = ui.painter().clone();
+                for (i, app) in v.list.iter().enumerate() {
+                    let key = app.key();
+                    let row = Rect::from_min_size(Pos2::new(area.left(), area.top() + row_h * i as f32), vec2(area.width(), row_h));
+                    let cy = row.center().y;
+                    if i > 0 {
+                        p.hline(left..=right, row.top(), Stroke::new(1.0, col::sep()));
+                    }
+                    app_tile(ui, &p, Rect::from_center_size(Pos2::new(left + 20.0, cy), Vec2::splat(40.0)), app.icon.as_ref(), 1.0);
+                    txt(&p, Pos2::new(left + 54.0, cy - 9.0), Align2::LEFT_CENTER, &app.name, semibold(14.5), col::text(), col::bg());
+                    let place = match &app.kind {
+                        apps::Kind::User { location, .. } => tilde(location),
+                        apps::Kind::Deb { package } => format!("system package {package}"),
+                    };
+                    let mut detail = vec![app.format.trim_start_matches('.').to_owned()];
+                    if let Some(ver) = &app.version {
+                        detail.insert(0, ver.clone());
+                    }
+                    detail.push(place);
+                    txt(&p, Pos2::new(left + 54.0, cy + 11.0), Align2::LEFT_CENTER, ellipsize(&detail.join(" · "), 70), regular(12.5), col::text3(), col::bg());
+
+                    let busy = v.busy.as_ref().is_some_and(|(k, _)| *k == key);
+                    if busy {
+                        spinner(&p, Pos2::new(right - 80.0, cy), 7.0, ui.input(|i| i.time), col::accent());
+                        txt(&p, Pos2::new(right - 64.0, cy), Align2::LEFT_CENTER, "Removing…", regular(13.0), col::text2(), col::bg());
+                        ui.ctx().request_repaint();
+                    } else if v.confirm.as_deref() == Some(key.as_str()) {
+                        let label = if matches!(app.kind, apps::Kind::Deb { .. }) { "Remove" } else { "Move to Trash" };
+                        let ok = Rect::from_min_size(Pos2::new(right - 120.0, cy - 15.0), vec2(120.0, 30.0));
+                        let cancel = Rect::from_min_size(Pos2::new(ok.left() - 80.0, cy - 15.0), vec2(74.0, 30.0));
+                        if button(ui, cancel, &format!("cancel-{key}"), "Cancel", Btn::Link).clicked() {
+                            actions.push(Action::CancelUninstall);
+                        }
+                        if button(ui, ok, &format!("ok-{key}"), label, Btn::Danger).clicked() {
+                            actions.push(Action::Uninstall(key.clone()));
+                        }
+                    } else {
+                        let b = Rect::from_min_size(Pos2::new(right - 96.0, cy - 15.0), vec2(96.0, 30.0));
+                        let kind = if v.busy.is_some() { Btn::Disabled } else { Btn::Dark };
+                        if button(ui, b, &format!("rm-{key}"), "Uninstall", kind).clicked() && v.busy.is_none() {
+                            actions.push(Action::AskUninstall(key.clone()));
+                        }
+                    }
+                }
+            });
+        });
+    }
+
+    // Footer: what uninstalling means, or the last result.
+    let fy = win.bottom() - 62.0;
+    p.hline(win.x_range().shrink(1.0), fy, Stroke::new(1.0, col::sep()));
+    let (msg, color) = match &v.note {
+        Some((m, true)) => (m.clone(), col::red()),
+        Some((m, false)) => (m.clone(), col::green()),
+        None => ("AppImages and tarballs go to the Trash; .deb packages are removed with apt.".to_owned(), col::text2()),
+    };
+    wrapped(&p, Pos2::new(left - 12.0, fy + 31.0), Align2::LEFT_CENTER, &msg, regular(12.5), color, col::bg(), 560.0, false);
+    let done = Rect::from_min_size(Pos2::new(o.x + 740.0 - 84.0, fy + 14.0), vec2(84.0, 34.0));
+    if button(ui, done, "apps-done", "Done", Btn::Light).clicked() {
+        actions.push(Action::Home);
+    }
+    if ui.input(|i| i.key_pressed(Key::Escape)) {
+        actions.push(if v.confirm.is_some() { Action::CancelUninstall } else { Action::Home });
+    }
+}
+
 // ---------------------------------------------------------------- drawing helpers
 
 fn pos(o: Pos2, x: f32, y: f32) -> Pos2 {
@@ -1160,6 +1330,7 @@ enum Btn {
     Accent,
     Link,
     Disabled,
+    Danger,
 }
 
 fn button(ui: &mut Ui, rect: Rect, id: &str, label: &str, kind: Btn) -> Response {
@@ -1180,6 +1351,7 @@ fn button(ui: &mut Ui, rect: Rect, id: &str, label: &str, kind: Btn) -> Response
         ),
         Btn::Link => (if h { Color32::from_white_alpha(8) } else { Color32::TRANSPARENT }, if h { col::text() } else { col::text2() }, Stroke::NONE),
         Btn::Disabled => (mix(col::bg(), col::text(), 0.03), col::text3(), Stroke::new(1.0, col::sep())),
+        Btn::Danger => (if h { mix(col::red(), Color32::WHITE, 0.12) } else { col::red() }, Color32::from_rgb(0x2a, 0x08, 0x08), Stroke::NONE),
     };
     let p = ui.painter();
     p.rect(rect, 8, fill, stroke, StrokeKind::Inside);

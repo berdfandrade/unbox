@@ -43,6 +43,7 @@ impl ksni::Tray for Tray {
         vec![
             StandardItem { label: "Open Unbox".into(), activate: Box::new(|t: &mut Self| t.send(Msg::Show)), ..Default::default() }.into(),
             StandardItem { label: "Install package…".into(), activate: Box::new(|t: &mut Self| t.send(Msg::Pick)), ..Default::default() }.into(),
+            StandardItem { label: "Installed apps…".into(), activate: Box::new(|t: &mut Self| t.send(Msg::Apps)), ..Default::default() }.into(),
             StandardItem { label: "Settings…".into(), activate: Box::new(|t: &mut Self| t.send(Msg::Settings)), ..Default::default() }.into(),
             MenuItem::Separator,
             CheckmarkItem {

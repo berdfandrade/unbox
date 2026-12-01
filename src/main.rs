@@ -1,3 +1,4 @@
+mod apps;
 mod config;
 mod corners;
 mod desktop;
@@ -19,10 +20,12 @@ fn main() -> eframe::Result {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     // `--tray`: start hidden in the panel (used by autostart).
     let hidden = args.iter().any(|a| a == "--tray");
-    let initial = args.iter().find(|a| *a != "--tray").map(PathBuf::from);
+    // `--apps`: open on the list of installed apps.
+    let show_apps = args.iter().any(|a| a == "--apps");
+    let initial = args.iter().find(|a| !a.to_string_lossy().starts_with("--")).map(PathBuf::from);
 
     // Already running? Hand over the file (or just "show yourself") and exit.
-    if instance::forward(if hidden { None } else { initial.as_deref() }) {
+    if instance::forward(if hidden { None } else { initial.as_deref() }, show_apps) {
         return Ok(());
     }
     let listener = instance::listen();
@@ -30,7 +33,7 @@ fn main() -> eframe::Result {
         // We are the only instance, so nothing else is using these.
         install::sweep_leftovers();
     }
-    let hidden = hidden && initial.is_none();
+    let hidden = hidden && initial.is_none() && !show_apps;
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -50,7 +53,7 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| {
             cc.egui_ctx.set_visuals(egui::Visuals::dark());
-            Ok(Box::new(ui::App::new(cc, initial, listener, hidden)))
+            Ok(Box::new(ui::App::new(cc, initial, show_apps, listener, hidden)))
         }),
     )
 }

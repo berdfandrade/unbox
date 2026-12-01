@@ -60,6 +60,14 @@ its real name and icon.
 - **Refuses what it can't install well:** source tarballs (`configure`, `Makefile`, …), bare
   executables, old type-1 AppImages, and packages built for another CPU are flagged before
   anything is copied.
+- **Uninstalls what it installed.** The grid button in the title bar (or `unbox --apps`, or the
+  tray menu) lists every app Unbox installed. **Uninstall** asks for confirmation in the row.
+  - **AppImages and tarballs:** the app folder goes to the **Trash**, so it can be recovered,
+    and the menu entry and icon are removed. If the app was an update over a system install,
+    the system's menu entry is back right away.
+  - **.deb packages:** removed with `apt-get remove` through `pkexec`.
+  - **Safety:** Unbox only removes a folder that the app's menu entry actually points into, and
+    never your home folder.
 - **Stays out of the way.** Unbox sits in the panel and runs as a single instance: opening an
   AppImage from the file manager brings its window up with that package. Closing the window
   hides it.
@@ -87,6 +95,7 @@ cd unbox
 unbox                    # open the window
 unbox Some-App.AppImage  # open straight on the "drag to Applications" screen
 unbox --tray             # start hidden in the panel
+unbox --apps             # list installed apps, to uninstall
 ```
 
 Keyboard: `Enter` installs, `Esc` goes back.
@@ -142,6 +151,7 @@ coherent. A bad value is reported on the settings page, and the rest of the file
 | Module | Role |
 |---|---|
 | `package.rs` | Detects the format from magic bytes, extracts metadata (squashfs, `dpkg-deb`, `tar`), finds the executable and icon |
+| `apps.rs` | The installed-apps list (launchers with `X-Unbox-Location`, recorded .deb packages) and uninstalling |
 | `existing.rs` | Finds an already-installed copy of the app and its version (`dpkg-query`, `X-Unbox-*` keys) |
 | `install.rs` | Runs the install on a worker thread with step progress, cancel and rollback |
 | `desktop.rs` | Line-preserving `.desktop` reader/writer with spec-correct `Exec` quoting |
@@ -152,7 +162,8 @@ coherent. A bad value is reported on the settings page, and the rest of the file
 | `corners.rs` | Rounded window corners through the X11 Shape extension (no compositor alpha needed) |
 
 The tests build a real AppImage (ELF runtime + `mksquashfs`) and real tarballs. They install
-them into a throwaway `$HOME` and check the launcher, updates, rollback and cleanup.
+them into a throwaway `$HOME` and check the launcher, updates, rollback, cleanup and
+uninstalling (including that a forged launcher can't make Unbox trash `$HOME`).
 
 ```sh
 cargo test

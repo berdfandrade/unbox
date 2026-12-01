@@ -14,6 +14,7 @@ pub enum Msg {
     Open(PathBuf),
     Pick,
     Settings,
+    Apps,
     Quit,
 }
 
@@ -22,13 +23,15 @@ fn socket_path() -> Option<PathBuf> {
     std::env::var_os("XDG_RUNTIME_DIR").map(|d| PathBuf::from(d).join("unbox.sock"))
 }
 
-/// Deliver `file` (or "show yourself") to a running instance. True if one took it.
-pub fn forward(file: Option<&Path>) -> bool {
+/// Deliver a request to a running instance: open `file`, show the installed apps, or just show
+/// the window. True if an instance took it.
+pub fn forward(file: Option<&Path>, apps: bool) -> bool {
     let Some(sock) = socket_path() else { return false };
     let Ok(mut stream) = UnixStream::connect(&sock) else { return false };
-    let line = match file.and_then(|f| f.canonicalize().ok()) {
-        Some(f) => format!("open {}\n", f.display()),
-        None => "show\n".to_owned(),
+    let line = match (file.and_then(|f| f.canonicalize().ok()), apps) {
+        (Some(f), _) => format!("open {}\n", f.display()),
+        (None, true) => "apps\n".to_owned(),
+        (None, false) => "show\n".to_owned(),
     };
     stream.write_all(line.as_bytes()).is_ok()
 }
@@ -52,6 +55,7 @@ pub fn serve(listener: UnixListener, tx: Sender<Msg>, ctx: egui::Context) {
             let line = line.trim_end_matches('\n');
             let msg = match line.strip_prefix("open ") {
                 Some(path) => Msg::Open(PathBuf::from(path)),
+                None if line == "apps" => Msg::Apps,
                 None => Msg::Show,
             };
             if tx.send(msg).is_err() {

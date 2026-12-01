@@ -375,6 +375,9 @@ fn install_deb(pkg: &Package, rep: &Reporter) -> Result<Installed, String> {
         .map(|n| PathBuf::from("/usr/share/applications").join(n))
         .filter(|p| p.exists());
     let icon = store_icon(pkg, &pkg.id(), None).ok().flatten();
+    if let Some(package) = &pkg.deb_package {
+        crate::apps::record_deb(package, &pkg.name, icon.as_deref());
+    }
 
     rep.step(3)?;
     Ok(Installed {
@@ -573,5 +576,32 @@ mod tests {
         let names: Vec<_> = fs::read_dir(home.path().join("Applications")).unwrap().flatten().map(|e| e.file_name()).collect();
         assert_eq!(names.len(), 2, "{names:?}");
         assert!(names.iter().all(|n| !n.to_string_lossy().contains("unbox-old")));
+
+        // --- the installed-apps list sees both, and uninstalling cleans up after each
+        let apps = crate::apps::list();
+        let listed: Vec<_> = apps.iter().map(|a| (a.name.as_str(), a.format)).collect();
+        assert_eq!(listed, [("Kiln Terminal", ".tar.gz"), ("Lumen", "AppImage")]);
+
+        // A hand-edited launcher pointing at $HOME must never get $HOME trashed.
+        let evil = apps_menu.join("evil.desktop");
+        write_atomic(&evil, format!("[Desktop Entry]\nType=Application\nName=Evil\nExec=/bin/true\nX-Unbox-Location={}\n", home.path().display()).as_bytes()).unwrap();
+        let evil_app = crate::apps::list().into_iter().find(|a| a.name == "Evil").unwrap();
+        assert!(crate::apps::uninstall(&evil_app).unwrap_err().contains("Refusing"));
+        assert!(home.path().join("Applications").exists());
+        fs::remove_file(&evil).unwrap();
+
+        // Kiln overrode a "system" launcher id: removing it leaves no entry behind.
+        crate::apps::uninstall(&apps[0]).unwrap();
+        assert!(!home.path().join("Applications/Kiln Terminal").exists());
+        assert!(!menu_entry.exists());
+        // Lumen: folder to the Trash, launcher and stored icon gone.
+        let lumen_icon = fs::read_to_string(apps_menu.join("unbox-lumen.desktop")).unwrap();
+        let lumen_icon = DesktopFile::parse(&lumen_icon).get("Icon").unwrap();
+        crate::apps::uninstall(&apps[1]).unwrap();
+        assert!(!home.path().join("Applications/Lumen").exists());
+        assert!(!Path::new(&lumen_icon).exists());
+        assert!(crate::apps::list().is_empty());
+        let trashed = fs::read_dir(home.path().join(".local/share/Trash/files")).unwrap().count();
+        assert_eq!(trashed, 2, "both app folders should be recoverable from the Trash");
     }
 }
