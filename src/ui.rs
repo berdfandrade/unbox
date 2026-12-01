@@ -136,6 +136,8 @@ pub struct App {
     pick_rx: Option<Receiver<Option<PathBuf>>>,
     dir_rx: Option<Receiver<Option<PathBuf>>>,
     sent_size: Vec2,
+    /// Physical size the rounded-corner mask was last cut for.
+    shaped: [u32; 2],
     msgs: Receiver<Msg>,
     /// A tray icon exists, so closing the window can hide it instead of quitting.
     tray: bool,
@@ -172,6 +174,7 @@ impl App {
             pick_rx: None,
             dir_rx: None,
             sent_size: Vec2::ZERO,
+            shaped: [0, 0],
             msgs,
             tray,
             quitting: false,
@@ -562,8 +565,16 @@ impl eframe::App for App {
         if size != self.sent_size {
             self.sent_size = size;
             ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
-            let ppp = ctx.pixels_per_point();
-            corners::apply(frame, (size.x * ppp).round() as u32, (size.y * ppp).round() as u32, (corners::RADIUS * ppp) as u32);
+        }
+        // The mask follows the size the window really has. Cut for the requested size, it can land
+        // before the window manager applies the resize and stay stale, clipping the window.
+        let ppp = ctx.pixels_per_point();
+        if let Some(r) = ctx.input(|i| i.viewport().inner_rect) {
+            let px = [(r.width() * ppp).round() as u32, (r.height() * ppp).round() as u32];
+            if px != self.shaped {
+                self.shaped = px;
+                corners::apply(frame, px[0], px[1], (corners::RADIUS * ppp) as u32);
+            }
         }
         let now = ui.input(|i| i.time);
         if self.kind() != self.kind {

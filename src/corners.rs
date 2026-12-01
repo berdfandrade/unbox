@@ -2,7 +2,6 @@
 //! so it works without a compositor and without a transparent (alpha) visual.
 
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use x11rb::connection::Connection;
 use x11rb::protocol::shape::{ConnectionExt as _, SK, SO};
 use x11rb::protocol::xproto::{ClipOrdering, Rectangle};
 
@@ -19,11 +18,11 @@ pub fn apply(window: &impl HasWindowHandle, w: u32, h: u32, radius: u32) {
     };
     let Ok((conn, _)) = x11rb::connect(None) else { return };
     let rects = rounded_rects(w, h, radius);
-    let ok = conn
-        .shape_rectangles(SO::SET, SK::BOUNDING, ClipOrdering::UNSORTED, id, 0, 0, &rects)
-        .is_ok();
-    if ok {
-        let _ = conn.flush();
+    // Wait for the server to answer: a request still buffered when the connection is dropped can
+    // be lost, leaving the previous mask in place and the window clipped to its old size.
+    let sent = conn.shape_rectangles(SO::SET, SK::BOUNDING, ClipOrdering::UNSORTED, id, 0, 0, &rects);
+    if let Err(e) = sent.map_err(|e| e.to_string()).and_then(|c| c.check().map_err(|e| e.to_string())) {
+        eprintln!("unbox: could not round the window corners: {e}");
     }
 }
 
