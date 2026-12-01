@@ -66,7 +66,8 @@ its real name and icon.
 
 ## Install
 
-You need Rust (1.85+) and, on Debian/Ubuntu/Mint, the usual X11/GL headers. Then:
+You need Rust (1.85+) and the Pango/Cairo headers (on Debian/Ubuntu/Mint:
+`sudo apt install libpango1.0-dev libcairo2-dev`). Then:
 
 ```sh
 git clone https://github.com/berdfandrade/unbox
@@ -146,6 +147,7 @@ coherent. A bad value is reported on the settings page, and the rest of the file
 | `desktop.rs` | Line-preserving `.desktop` reader/writer with spec-correct `Exec` quoting |
 | `config.rs` | `unbox.toml`: defaults, validation, live reload, comment-preserving edits |
 | `ui.rs` | The screens, drawn with egui's painter; every animation respects `animations = false` |
+| `text.rs` | Text through Pango + Cairo with subpixel (RGB) antialiasing and hinting, so it is as sharp as GTK text; egui's own text is grayscale-only and looks soft at 96 dpi |
 | `tray.rs`, `instance.rs` | StatusNotifierItem tray icon and a per-user Unix socket for single-instance handoff |
 | `corners.rs` | Rounded window corners through the X11 Shape extension (no compositor alpha needed) |
 

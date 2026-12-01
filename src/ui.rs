@@ -7,8 +7,8 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc::{channel, Receiver};
 
 use eframe::egui::{
-    self, text::LayoutJob, vec2, Align, Align2, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Id, Key,
-    LayerId, Order, Painter, Pos2, Rect, Response, Role, Sense, Shape, Stroke, StrokeKind, TextFormat, Ui, Vec2,
+    self, vec2, Align2, Color32, CornerRadius, CursorIcon, Id, Key,
+    LayerId, Order, Painter, Pos2, Rect, Response, Role, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
     ViewportCommand, WidgetInfo,
 };
 
@@ -18,6 +18,7 @@ use crate::existing::Origin;
 use crate::install::{self, tilde, Installed, Job, CANCELLED};
 use crate::instance::{self, Msg};
 use crate::package::{self, Format, Package};
+use crate::text::{self, mono, regular, semibold, Font, Run};
 use crate::tray;
 
 /// Colors come from `unbox.toml`; the rest is derived so a custom palette stays coherent.
@@ -126,6 +127,8 @@ pub struct App {
     shown_at: f64,
     /// Started with `--tray`: frames left before hiding (eframe always shows the first frame).
     hide_in: u8,
+    /// The window is hidden in the tray.
+    hidden: bool,
     cfg: config::Config,
     cfg_problems: Vec<String>,
     autostart: bool,
@@ -158,6 +161,7 @@ impl App {
             kind: u8::MAX,
             shown_at: 0.0,
             hide_in: if hidden && tray { 2 } else { 0 },
+            hidden: hidden && tray,
             cfg,
             cfg_problems,
             autostart: tray::autostart_enabled(),
@@ -223,10 +227,21 @@ impl App {
         self.dir_rx = Some(rx);
     }
 
-    fn show(&self, ctx: &egui::Context) {
-        ctx.send_viewport_cmd(ViewportCommand::Visible(true));
-        ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
-        ctx.send_viewport_cmd(ViewportCommand::Focus);
+    /// Bring the window to the front. Mapping it is what the window manager raises and focuses;
+    /// winit's `Focus` request on an already mapped window stalls the next buffer swap on some
+    /// X11 setups (seen with NVIDIA + Muffin), so a window in the background is re-mapped instead.
+    fn show(&mut self, ctx: &egui::Context) {
+        let (minimized, focused) = ctx.input(|i| (i.viewport().minimized == Some(true), i.viewport().focused == Some(true)));
+        if minimized {
+            ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+        } else if !self.hidden && !focused {
+            ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+            self.hidden = true;
+        }
+        if self.hidden {
+            self.hidden = false;
+            ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+        }
     }
 
     /// Back to the tray. A running install keeps going; anything else resets to the drop screen.
@@ -237,6 +252,7 @@ impl App {
             self.notice = None;
             self.options_open = false;
         }
+        self.hidden = true;
         ctx.send_viewport_cmd(ViewportCommand::Visible(false));
     }
 
@@ -254,9 +270,6 @@ impl App {
 
     fn reload_config(&mut self, ctx: &egui::Context) {
         let (cfg, problems) = config::reload();
-        if cfg.font != self.cfg.font || cfg.mono_font != self.cfg.mono_font {
-            crate::setup_fonts(ctx, &cfg);
-        }
         self.cfg = cfg;
         self.cfg_problems = problems;
         ctx.request_repaint();
@@ -465,6 +478,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         col::set(self.cfg.colors);
+        text::begin_frame(&self.cfg.font, &self.cfg.mono_font);
         ANIMATE.with(|a| a.set(self.cfg.animations));
         if self.hide_in > 0 {
             self.hide_in -= 1;
@@ -523,7 +537,7 @@ fn window_chrome(ui: &mut Ui, win: Rect, title: &str, buttons_right: bool, gear:
     let bar = Rect::from_min_size(win.min, vec2(win.width(), TITLE_H));
     p.rect_filled(bar.shrink(1.0), CornerRadius { nw: R - 1, ne: R - 1, sw: 0, se: 0 }, col::title());
     p.hline(win.x_range().shrink(1.0), bar.bottom(), Stroke::new(1.0, col::sep()));
-    p.text(bar.center(), Align2::CENTER_CENTER, title, semibold(13.0), col::text2());
+    txt(&p, bar.center(), Align2::CENTER_CENTER, title, semibold(13.0), col::text2(), col::title());
 
     let drag = ui.interact(bar, Id::unique("titlebar"), Sense::click_and_drag());
     if drag.drag_started_by(egui::PointerButton::Primary) {
@@ -591,6 +605,7 @@ impl App {
         let heat = ui.ctx().animate_bool_with_time(Id::unique("drop-heat"), hovering, dur(0.18));
         // Concentric with the window: outer radius minus the 29 px inset, kept visible.
         let zone_r = 10.0;
+        let zone_bg = mix(col::bg(), col::accent(), 0.07 * heat);
         if heat > 0.0 {
             p.rect_filled(zone, zone_r as u8, col::accent().gamma_multiply(0.07 * heat));
         }
@@ -603,26 +618,24 @@ impl App {
 
         if let Screen::Loading(_, status) = &self.screen {
             spinner(&p, pos(o, 380.0, 150.0), 16.0, time, col::accent());
-            p.text(pos(o, 380.0, 200.0), Align2::CENTER_CENTER, "Reading package…", semibold(20.0), col::text());
-            p.text(pos(o, 380.0, 236.0), Align2::CENTER_CENTER, "Detecting the format, checking the checksum, finding the app", regular(14.5), col::text2());
-            p.text(pos(o, 380.0, 262.0), Align2::CENTER_CENTER, status, mono(12.0), col::text3());
+            txt(&p, pos(o, 380.0, 200.0), Align2::CENTER_CENTER, "Reading package…", semibold(20.0), col::text(), zone_bg);
+            txt(&p, pos(o, 380.0, 236.0), Align2::CENTER_CENTER, "Detecting the format, checking the checksum, finding the app", regular(14.5), col::text2(), zone_bg);
+            txt(&p, pos(o, 380.0, 262.0), Align2::CENTER_CENTER, status, mono(12.0), col::text3(), zone_bg);
             ui.ctx().request_repaint();
             return;
         }
         let bounce = if hovering && animate() { -5.0 * ((time * 7.0).sin().abs() as f32) } else { 0.0 };
         cube(&p, pos(o, 380.0, 132.0 + bounce), 22.0 * (1.0 + 0.12 * heat), col::accent(), 2.6);
         let title = if hovering { "Release to unbox it" } else { "Drop a package here" };
-        p.text(pos(o, 380.0, 190.0), Align2::CENTER_CENTER, title, semibold(21.0), col::text());
+        txt(&p, pos(o, 380.0, 190.0), Align2::CENTER_CENTER, title, semibold(21.0), col::text(), zone_bg);
         match &self.notice {
             Some((msg, is_err)) => {
                 let color = if *is_err { col::red() } else { col::text2() };
-                let g = p.layout(msg.clone(), regular(14.5), color, 560.0);
-                let r = Align2::CENTER_CENTER.anchor_size(pos(o, 380.0, 240.0), g.size());
-                p.galley(r.min, g, color);
+                wrapped(&p, pos(o, 380.0, 240.0), Align2::CENTER_CENTER, msg, regular(14.5), color, zone_bg, 560.0, true);
             }
             None => {
                 for (i, line) in ["Unbox detects the format, checks the file and shows you", "exactly where the app will go."].iter().enumerate() {
-                    p.text(pos(o, 380.0, 229.0 + 22.0 * i as f32), Align2::CENTER_CENTER, *line, regular(14.5), col::text2());
+                    txt(&p, pos(o, 380.0, 229.0 + 22.0 * i as f32), Align2::CENTER_CENTER, *line, regular(14.5), col::text2(), zone_bg);
                 }
             }
         }
@@ -633,7 +646,7 @@ impl App {
         for (c, w) in chips.iter().zip(widths) {
             let r = Rect::from_min_size(Pos2::new(x, o.y + 281.0), vec2(w, 30.0));
             p.rect(r, 7, col::chip(), Stroke::new(1.0, col::chip_border()), StrokeKind::Inside);
-            p.text(r.center(), Align2::CENTER_CENTER, *c, mono(12.5), col::text());
+            txt(&p, r.center(), Align2::CENTER_CENTER, *c, mono(12.5), col::text(), col::chip());
             x += w + 8.0;
         }
         let b = Rect::from_center_size(pos(o, 380.0, 353.0), vec2(148.0, 36.0));
@@ -680,9 +693,9 @@ fn ready(ui: &mut Ui, win: Rect, pkg: &Package, options_open: bool, age: f32, ac
 
     app_tile(ui, &p, tile, pkg.icon.as_ref(), if dragging { 0.35 } else { 1.0 });
     focus_ring(&p, &drag, tile, 26);
-    p.text(pos(o, 147.0, 248.0), Align2::CENTER_CENTER, &pkg.name, semibold(15.0), col::text());
+    txt(&p, pos(o, 147.0, 248.0), Align2::CENTER_CENTER, &pkg.name, semibold(15.0), col::text(), col::bg());
     if let Some(u) = &update {
-        p.text(pos(o, 147.0, 270.0), Align2::CENTER_CENTER, ellipsize(u, 34), mono(11.5), col::accent());
+        txt(&p, pos(o, 147.0, 270.0), Align2::CENTER_CENTER, ellipsize(u, 34), mono(11.5), col::accent(), col::bg());
     }
 
     // Dashes flow toward the folder; faster and in the accent color while dragging.
@@ -712,7 +725,7 @@ fn ready(ui: &mut Ui, win: Rect, pkg: &Package, options_open: bool, age: f32, ac
     let f = target.shrink2(vec2(18.0, 26.0));
     folder_back(&p, f);
     folder_front(&p, f, true);
-    p.text(pos(o, 613.0, 248.0), Align2::CENTER_CENTER, &folder_name, semibold(15.0), col::text());
+    txt(&p, pos(o, 613.0, 248.0), Align2::CENTER_CENTER, &folder_name, semibold(15.0), col::text(), col::bg());
     if folder_click.clicked() && age > 0.3 {
         actions.push(Action::Install);
     }
@@ -729,6 +742,7 @@ fn ready(ui: &mut Ui, win: Rect, pkg: &Package, options_open: bool, age: f32, ac
             (&folder_name, semibold(13.5), col::text()),
             (verb, regular(13.5), col::text2()),
         ],
+        col::bg(),
     );
 
     // Footer
@@ -788,17 +802,16 @@ fn details_popover(ui: &mut Ui, win: Rect, pkg: &Package, anchor: Rect, actions:
     let o = win.min;
     let panel = Rect::from_min_max(pos(o, 330.0, 100.0), Pos2::new(o.x + 744.0, anchor.top() - 12.0));
     let fg = ui.ctx().layer_painter(LayerId::new(Order::Foreground, Id::unique("details")));
-    fg.rect(panel, 10, mix(col::bg(), col::text(), 0.03), Stroke::new(1.0, col::chip_border()), StrokeKind::Inside);
+    let pbg = mix(col::bg(), col::text(), 0.03);
+    fg.rect(panel, 10, pbg, Stroke::new(1.0, col::chip_border()), StrokeKind::Inside);
     let mut y = panel.top() + 16.0;
     let x = panel.left() + 16.0;
     let mut row = |label: &str, value: &str, mono_value: bool| {
-        fg.text(Pos2::new(x, y), Align2::LEFT_TOP, label, semibold(11.0), col::text3());
+        txt(&fg, Pos2::new(x, y), Align2::LEFT_TOP, label, semibold(11.0), col::text3(), pbg);
         y += 16.0;
         let font = if mono_value { mono(11.5) } else { regular(12.5) };
-        let g = fg.layout(value.to_owned(), font, col::text(), panel.width() - 32.0);
-        let h = g.size().y;
-        fg.galley(Pos2::new(x, y), g, col::text());
-        y += h + 9.0;
+        let r = wrapped(&fg, Pos2::new(x, y), Align2::LEFT_TOP, value, font, col::text(), pbg, panel.width() - 32.0, false);
+        y += r.height() + 9.0;
     };
     row("SHA-256", &pkg.sha256, true);
     match pkg.format {
@@ -856,7 +869,7 @@ fn installing(ui: &mut Ui, win: Rect, job: &Job, actions: &mut Vec<Action>) {
         (false, true) => format!("Moving {} to {}", job.name, folder_label()),
         (false, false) => format!("Installing {}", job.name),
     };
-    p.text(pos(o, 242.0, 97.0), Align2::LEFT_CENTER, title, semibold(20.0), col::text());
+    txt(&p, pos(o, 242.0, 97.0), Align2::LEFT_CENTER, title, semibold(20.0), col::text(), col::bg());
     let elapsed = job.started.elapsed().as_secs_f32();
     let sub = if user && target > 0.08 && elapsed > 0.5 {
         let left = (elapsed * (1.0 - target) / target).ceil().max(1.0) as u32;
@@ -866,7 +879,7 @@ fn installing(ui: &mut Ui, win: Rect, job: &Job, actions: &mut Vec<Action>) {
     } else {
         format!("Step {} of {}", step + 1, job.steps.len())
     };
-    p.text(pos(o, 242.0, 121.0), Align2::LEFT_CENTER, sub, regular(13.5), col::text2());
+    txt(&p, pos(o, 242.0, 121.0), Align2::LEFT_CENTER, sub, regular(13.5), col::text2(), col::bg());
 
     let bar = Rect::from_min_max(pos(o, 242.0, 147.0), pos(o, 712.0, 153.0));
     p.rect_filled(bar, 3, mix(col::bg(), col::text(), 0.1));
@@ -901,12 +914,12 @@ fn installing(ui: &mut Ui, win: Rect, job: &Job, actions: &mut Vec<Action>) {
             parts.push(("  ", regular(14.0), color));
             parts.push((m.as_str(), mono(12.5), if i <= step { col::text() } else { col::text3() }));
         }
-        rich(&p, Pos2::new(o.x + 266.0, y), Align2::LEFT_CENTER, &parts);
+        rich(&p, Pos2::new(o.x + 266.0, y), Align2::LEFT_CENTER, &parts, col::bg());
     }
 
     p.hline(win.x_range().shrink(1.0), o.y + 298.0, Stroke::new(1.0, col::sep()));
     let dir = tilde(&install::apps_dir());
-    let footer: Vec<(&str, FontId, Color32)> = match job.format {
+    let footer: Vec<Run> = match job.format {
         Format::Deb => vec![
             ("With ", regular(12.5), col::text2()),
             (".deb", mono(12.0), col::text()),
@@ -925,7 +938,7 @@ fn installing(ui: &mut Ui, win: Rect, job: &Job, actions: &mut Vec<Action>) {
             (", no sudo.", regular(12.5), col::text2()),
         ],
     };
-    rich(&p, pos(o, 20.0, 330.0), Align2::LEFT_CENTER, &footer);
+    rich(&p, pos(o, 20.0, 330.0), Align2::LEFT_CENTER, &footer, col::bg());
 
     let cancelling = job.cancel.load(Ordering::Relaxed);
     let b = Rect::from_min_max(pos(o, 654.0, 313.0), pos(o, 740.0, 347.0));
@@ -972,7 +985,7 @@ fn done(ui: &mut Ui, win: Rect, d: &Done, age: f32, actions: &mut Vec<Action>) {
         (false, true) => format!("{} is in {}", inst.name, folder_label()),
         (false, false) => format!("{} was installed", inst.name),
     };
-    p.text(pos(o, 280.0, 207.0), Align2::CENTER_CENTER, title, semibold(20.0), col::text());
+    txt(&p, pos(o, 280.0, 207.0), Align2::CENTER_CENTER, title, semibold(20.0), col::text(), col::bg());
     let mut sub = Vec::new();
     if let Some(v) = &inst.version {
         sub.push(format!("Version {v}"));
@@ -982,13 +995,13 @@ fn done(ui: &mut Ui, win: Rect, d: &Done, age: f32, actions: &mut Vec<Action>) {
         (Some(_), false) => format!("added to the {} menu", desktop_name()),
         (None, _) => "the package has no menu entry".into(),
     });
-    p.text(pos(o, 280.0, 241.0), Align2::CENTER_CENTER, sub.join(" · "), regular(14.0), col::text2());
+    txt(&p, pos(o, 280.0, 241.0), Align2::CENTER_CENTER, sub.join(" · "), regular(14.0), col::text2(), col::bg());
 
     // Trash checkbox
     let file = d.source.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
     let file = ellipsize(&file, 42);
     let parts = [("Move ", regular(13.5), col::text()), (file.as_str(), mono(12.0), col::text()), (" to the Trash", regular(13.5), col::text())];
-    let text_w = parts.iter().map(|(s, f, _)| text_width(&p, s, f.clone())).sum::<f32>();
+    let text_w = text::measure(ui.ctx(), &parts, None).x;
     let total = 16.0 + 9.0 + text_w;
     let left = o.x + 280.0 - total / 2.0;
     let row = Rect::from_min_size(Pos2::new(left - 4.0, o.y + 267.0), vec2(total + 8.0, 24.0));
@@ -1002,7 +1015,7 @@ fn done(ui: &mut Ui, win: Rect, d: &Done, age: f32, actions: &mut Vec<Action>) {
     } else {
         p.rect(bx, 4, Color32::TRANSPARENT, Stroke::new(1.5, mix(col::bg(), col::text(), 0.35)), StrokeKind::Inside);
     }
-    rich(&p, Pos2::new(left + 25.0, bx.center().y), Align2::LEFT_CENTER, &parts);
+    rich(&p, Pos2::new(left + 25.0, bx.center().y), Align2::LEFT_CENTER, &parts, col::bg());
     if resp.clicked() {
         actions.push(Action::ToggleTrash);
     }
@@ -1041,9 +1054,9 @@ impl App {
 
         let mut row = |ui: &mut Ui, id: &str, title: &str, detail: &str, detail_mono: bool| -> Rect {
             let r = Rect::from_min_max(Pos2::new(left - 10.0, y), Pos2::new(right + 10.0, y + 54.0));
-            p.text(Pos2::new(left, y + 18.0), Align2::LEFT_CENTER, title, regular(14.5), col::text());
+            txt(&p, Pos2::new(left, y + 18.0), Align2::LEFT_CENTER, title, regular(14.5), col::text(), col::bg());
             let font = if detail_mono { mono(11.5) } else { regular(12.5) };
-            p.text(Pos2::new(left, y + 37.0), Align2::LEFT_CENTER, detail, font, col::text3());
+            txt(&p, Pos2::new(left, y + 37.0), Align2::LEFT_CENTER, detail, font, col::text3(), col::bg());
             p.hline(Rect::from_x_y_ranges(left..=right, 0.0..=0.0).x_range(), y + 54.0, Stroke::new(1.0, col::sep()));
             let _ = (ui, id);
             y += 54.0;
@@ -1080,8 +1093,7 @@ impl App {
 
         if let Some(problem) = self.cfg_problems.first() {
             y += 8.0;
-            let g = p.layout(format!("unbox.toml: {problem}"), regular(12.5), col::red(), right - left);
-            p.galley(Pos2::new(left, y), g, col::red());
+            wrapped(&p, Pos2::new(left, y), Align2::LEFT_TOP, &format!("unbox.toml: {problem}"), regular(12.5), col::red(), col::bg(), right - left, false);
         }
 
         // Footer: everything else lives in the file.
@@ -1093,6 +1105,7 @@ impl App {
             Pos2::new(left - 12.0, fy + 31.0),
             Align2::LEFT_CENTER,
             &[("Colors and fonts: ", regular(12.5), col::text2()), (path.as_str(), mono(12.0), col::text())],
+            col::bg(),
         );
         let done = Rect::from_min_size(Pos2::new(o.x + 740.0 - 84.0, fy + 14.0), vec2(84.0, 34.0));
         let edit = Rect::from_min_size(Pos2::new(done.left() - 8.0 - 96.0, fy + 14.0), vec2(96.0, 34.0));
@@ -1111,39 +1124,32 @@ fn pos(o: Pos2, x: f32, y: f32) -> Pos2 {
     Pos2::new(o.x + x, o.y + y)
 }
 
-pub fn regular(size: f32) -> FontId {
-    FontId::proportional(size)
+/// One line of text in one font, over `bg` (needed for subpixel antialiasing).
+fn txt(p: &Painter, at: Pos2, anchor: Align2, s: impl AsRef<str>, font: Font, color: Color32, bg: Color32) -> Rect {
+    text::paint(p, at, anchor, &[(s.as_ref(), font, color)], bg, None, false)
 }
 
-pub fn semibold(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name("semibold".into()))
+/// Mixed fonts and colors on one line.
+fn rich(p: &Painter, at: Pos2, anchor: Align2, parts: &[Run], bg: Color32) -> Rect {
+    text::paint(p, at, anchor, parts, bg, None, false)
 }
 
-pub fn mono(size: f32) -> FontId {
-    FontId::monospace(size)
+/// Text wrapped to `width` points.
+#[allow(clippy::too_many_arguments)]
+fn wrapped(p: &Painter, at: Pos2, anchor: Align2, s: &str, font: Font, color: Color32, bg: Color32, width: f32, center: bool) -> Rect {
+    text::paint(p, at, anchor, &[(s, font, color)], bg, Some(width), center)
 }
 
-fn text_width(p: &Painter, s: &str, font: FontId) -> f32 {
-    p.layout_no_wrap(s.to_owned(), font, Color32::WHITE).size().x
-}
-
-fn rich(p: &Painter, at: Pos2, anchor: Align2, parts: &[(&str, FontId, Color32)]) -> Rect {
-    let mut job = LayoutJob::default();
-    for (s, font, color) in parts {
-        job.append(s, 0.0, TextFormat { font_id: font.clone(), color: *color, valign: Align::Center, ..Default::default() });
-    }
-    let g = p.layout_job(job);
-    let r = anchor.anchor_size(at, g.size());
-    p.galley(r.min, g, col::text());
-    r
+fn text_width(p: &Painter, s: &str, font: Font) -> f32 {
+    text::measure(p.ctx(), &[(s, font, Color32::WHITE)], None).x
 }
 
 /// Pill with text; `left_center` is its left edge. Returns its width.
-fn chip(p: &Painter, left_center: Pos2, text: &str, font: FontId, fg: Color32, bg: Color32, border: Color32) -> f32 {
-    let w = text_width(p, text, font.clone()) + 22.0;
+fn chip(p: &Painter, left_center: Pos2, text: &str, font: Font, fg: Color32, bg: Color32, border: Color32) -> f32 {
+    let w = text_width(p, text, font) + 22.0;
     let r = Rect::from_min_size(left_center - vec2(0.0, 13.0), vec2(w, 26.0));
     p.rect(r, 13, bg, Stroke::new(1.0, border), StrokeKind::Inside);
-    p.text(Pos2::new(r.left() + 11.0, r.center().y), Align2::LEFT_CENTER, text, font, fg);
+    txt(p, Pos2::new(r.left() + 11.0, r.center().y), Align2::LEFT_CENTER, text, font, fg, bg);
     w
 }
 
@@ -1178,7 +1184,7 @@ fn button(ui: &mut Ui, rect: Rect, id: &str, label: &str, kind: Btn) -> Response
     let p = ui.painter();
     p.rect(rect, 8, fill, stroke, StrokeKind::Inside);
     let font = if matches!(kind, Btn::Link) { regular(13.0) } else { semibold(13.5) };
-    p.text(rect.center(), Align2::CENTER_CENTER, label, font, fg);
+    txt(p, rect.center(), Align2::CENTER_CENTER, label, font, fg, text::over(fill, col::bg()));
     focus_ring(p, &resp, rect, 8);
     if h {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
