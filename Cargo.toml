@@ -1,0 +1,29 @@
+[package]
+name = "unbox"
+version = "0.2.0"
+edition = "2024"
+description = "Install AppImage, .deb and .tar.gz apps on Linux by dragging them into Applications, the macOS way"
+license = "MIT"
+repository = "https://github.com/berdfandrade/unbox"
+keywords = ["linux", "installer", "appimage", "deb", "egui"]
+categories = ["command-line-utilities", "gui"]
+
+[dependencies]
+backhand = { version = "0.25.5", default-features = false, features = ["gzip", "xz", "zstd"] }
+eframe = { version = "0.37", default-features = false, features = ["default_fonts", "glow", "x11", "wayland", "accesskit"] }
+egui_extras = { version = "0.37.0", features = ["image", "svg", "file"] }
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"] }
+raw-window-handle = "0.6"
+resvg = { version = "0.45", default-features = false }
+rfd = "0.18.0"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = "0.10"
+tempfile = "3.27.0"
+toml_edit = "0.25.21"
+x11rb = { version = "0.13", features = ["shape"] }
+
+[profile.release]
+lto = "thin"
+strip = true
