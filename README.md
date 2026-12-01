@@ -68,6 +68,8 @@ its real name and icon.
   - **.deb packages:** removed with `apt-get remove` through `pkexec`.
   - **Safety:** Unbox only removes a folder that the app's menu entry actually points into, and
     never your home folder.
+
+  ![Installed apps](docs/screenshots/07-apps.png)
 - **Stays out of the way.** Unbox sits in the panel and runs as a single instance: opening an
   AppImage from the file manager brings its window up with that package. Closing the window
   hides it.
