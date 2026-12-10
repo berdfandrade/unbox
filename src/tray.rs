@@ -59,8 +59,12 @@ impl ksni::Tray for Tray {
 }
 
 /// False when no panel hosts tray icons; then closing the window quits as usual.
-pub fn start(tx: Sender<Msg>, ctx: egui::Context) -> bool {
-    match (Tray { tx, ctx, icon: crate::icon::tray_pixmaps() }).spawn() {
+///
+/// `at_login`: started by autostart, possibly before the panel is up. The icon is then registered
+/// whenever the panel's tray host appears, instead of giving up and showing the window.
+pub fn start(tx: Sender<Msg>, ctx: egui::Context, at_login: bool) -> bool {
+    let tray = Tray { tx, ctx, icon: crate::icon::tray_pixmaps() };
+    match tray.assume_sni_available(at_login).spawn() {
         Ok(handle) => {
             std::mem::forget(handle);
             true

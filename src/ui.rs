@@ -158,7 +158,7 @@ impl App {
         let ctx = &cc.egui_ctx;
         egui_extras::install_image_loaders(ctx);
         let (tx, msgs) = channel();
-        let tray = tray::start(tx.clone(), ctx.clone());
+        let tray = tray::start(tx.clone(), ctx.clone(), hidden);
         if let Some(l) = listener {
             instance::serve(l, tx, ctx.clone());
         }
